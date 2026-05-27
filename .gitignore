@@ -9,3 +9,4 @@ regions.json  # Ignore only this specific file
 .env
 /backend/data/graphs
 /backend/cache
+/node_modules
