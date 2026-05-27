@@ -2695,9 +2695,9 @@
             }
 
             try {
-                await fetch('https://city-planner-847589656180.europe-west1.run.app/select_history', {
+                await fetch('https://city-planner-711110564007.asia-southeast1.run.app/select_history', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: await getAuthHeaders(),
                     body: JSON.stringify({ id: item.id })
                 });
                 await loadHistories();
