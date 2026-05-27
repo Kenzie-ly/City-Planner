@@ -8,3 +8,4 @@ regions.json  # Ignore only this specific file
 /backend/__pycache__
 .env
 /backend/data/graphs
+/backend/cache
