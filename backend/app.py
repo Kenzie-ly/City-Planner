@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import firebase_admin
-from firebase_admin import firestore, auth as firebase_auth
+# import firebase_admin
+# from firebase_admin import firestore, auth as firebase_auth
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -14,19 +14,97 @@ from google.genai import types
 import os
 import requests
 import logging
+import uuid
+import json
+from datetime import datetime
 
 # Setup logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Initialize Firebase for History
-try:
-    firebase_admin.initialize_app()
-    db = firestore.client()
-    logger.info("Firebase initialized successfully for History.")
-except Exception as e:
-    logger.error(f"Firebase initialization failed: {e}")
-    db = None
+# Initialize Firebase for History (Disabled for local environment)
+# try:
+#     firebase_admin.initialize_app()
+#     db = firestore.client()
+#     logger.info("Firebase initialized successfully for History.")
+# except Exception as e:
+#     logger.error(f"Firebase initialization failed: {e}")
+#     db = None
+db = None
+
+# --- LOCAL FILE-BASED HISTORY STORE (Fallback when Firebase is disabled) ---
+class LocalHistoryStore:
+    def __init__(self, filename="local_history.json"):
+        self.filename = filename
+        
+    def _read(self) -> dict[str, list[dict]]:
+        if not os.path.exists(self.filename):
+            return {}
+        try:
+            with open(self.filename, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+            
+    def _write(self, data: dict[str, list[dict]]):
+        try:
+            with open(self.filename, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+        except Exception as e:
+            logger.error(f"Failed to write local history: {e}")
+
+    def get_history(self, user_id: str) -> list[dict]:
+        data = self._read()
+        records = data.get(user_id, [])
+        return sorted(records, key=lambda x: x.get("last_seen", ""), reverse=True)
+
+    def add_history(self, user_id: str, record: dict) -> dict:
+        data = self._read()
+        if user_id not in data:
+            data[user_id] = []
+        
+        record_id = str(uuid.uuid4())
+        now_str = datetime.utcnow().isoformat() + "Z"
+        
+        new_record = {
+            "id": record_id,
+            **record,
+            "created_at": now_str,
+            "last_seen": now_str
+        }
+        data[user_id].append(new_record)
+        self._write(data)
+        return new_record
+
+    def delete_history(self, user_id: str, record_id: str) -> bool:
+        data = self._read()
+        if user_id not in data:
+            return False
+        
+        original_len = len(data[user_id])
+        data[user_id] = [r for r in data[user_id] if r.get("id") != record_id]
+        if len(data[user_id]) < original_len:
+            self._write(data)
+            return True
+        return False
+
+    def select_history(self, user_id: str, record_id: str) -> bool:
+        data = self._read()
+        if user_id not in data:
+            return False
+            
+        updated = False
+        for r in data[user_id]:
+            if r.get("id") == record_id:
+                r["last_seen"] = datetime.utcnow().isoformat() + "Z"
+                updated = True
+                break
+        if updated:
+            self._write(data)
+            return True
+        return False
+
+local_store = LocalHistoryStore()
 
 from typing import Any
 import uuid
@@ -155,8 +233,8 @@ def get_user_id(request: Request):
         token = header.split("Bearer ")[1].strip()
         if not token:
             return None
-        decoded = firebase_auth.verify_id_token(token)
-        return decoded["uid"]
+        # decoded = firebase_auth.verify_id_token(token)
+        # return decoded["uid"]
     except Exception:
         return None
 
@@ -168,7 +246,12 @@ async def send_history_list(request: Request):
         user_id = "test_user_123"
     
     if not db:
-        return JSONResponse({"error": "Firestore not initialized"}, status_code=500)
+        # Local JSON file fallback
+        try:
+            return local_store.get_history(user_id)
+        except Exception as e:
+            logger.error(f"Local history fetch failed: {e}")
+            return []
         
     try:
         docs = db.collection("users") \
@@ -199,7 +282,29 @@ async def add_new_history(request: Request):
         user_id = get_user_id(request) or "test_user_123"
         
         if not db:
-            return JSONResponse({"error": "Firestore not initialized"}, status_code=500)
+            # Local JSON file fallback
+            try:
+                added_record = local_store.add_history(user_id, data)
+                # Sync to Postgres (if engine available)
+                try:
+                    from db.database import engine
+                    query = """
+                        INSERT INTO user_selections (session_id, selection_type, selected_json)
+                        VALUES (:session_id, 'map_history', :selected_json);
+                    """
+                    with engine.connect() as conn:
+                        res = conn.execute(text("SELECT session_id FROM user_sessions LIMIT 1")).fetchone()
+                        sess_id = res.session_id if res else None
+                        if sess_id:
+                            conn.execute(text(query), {
+                                    "session_id": sess_id,
+                                    "selected_json": json.dumps(data)
+                                })
+                except Exception as pg_e:
+                    logger.warning(f"Postgres sync failed: {pg_e}")
+                return {"status": "ok", "record": added_record}
+            except Exception as e:
+                return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
 
         # 1. Save to Firebase
         payload = {
@@ -238,8 +343,11 @@ async def delete_selected_history(request: Request):
         user_id = get_user_id(request) or "test_user_123"
         data_id = data.get("id")
         
-        if not db or not data_id:
-            return JSONResponse({"error": "Invalid request"}, status_code=400)
+        if not db:
+            if not data_id:
+                return JSONResponse({"error": "Invalid request"}, status_code=400)
+            local_store.delete_history(user_id, data_id)
+            return {"status": "ok"}
 
         db.collection("users").document(user_id).collection("map_history").document(data_id).delete()
         return {"status": "ok"}
@@ -253,8 +361,11 @@ async def select_history(request: Request):
         user_id = get_user_id(request) or "test_user_123"
         data_id = data.get("id")
         
-        if not db or not data_id:
-            return JSONResponse({"error": "Invalid request"}, status_code=400)
+        if not db:
+            if not data_id:
+                return JSONResponse({"error": "Invalid request"}, status_code=400)
+            local_store.select_history(user_id, data_id)
+            return {"status": "ok"}
 
         db.collection("users").document(user_id).collection("map_history").document(data_id).update({
             "last_seen": firestore.SERVER_TIMESTAMP
@@ -4386,7 +4497,12 @@ Remember:
 
         if step_name == "Building simulations":
             city_name = (state.get("target_places") or ["Kuala Lumpur"])[0]
-            enriched_assets = process_agent_assets(new_raw_step_output, city_name=city_name)
+            # Extract hotspot center for pedestrian geometry clipping
+            _micro = state.get("selected_micro") or {}
+            _hotspot_center = None
+            if _micro.get("lat") is not None and _micro.get("lon") is not None:
+                _hotspot_center = {"lat": float(_micro["lat"]), "lng": float(_micro["lon"])}
+            enriched_assets = process_agent_assets(new_raw_step_output, city_name=city_name, hotspot_center=_hotspot_center)
             entities = format_entities(enriched_assets)
             
             from building_agent_helper import get_malaysia_coords
@@ -4525,7 +4641,12 @@ Remember:
 
     if next_step_name == "Building simulations":
         city_name = (state.get("target_places") or ["Kuala Lumpur"])[0]
-        enriched_assets = process_agent_assets(next_raw_step_output, city_name=city_name)
+        # Extract hotspot center for pedestrian geometry clipping
+        _micro = state.get("selected_micro") or {}
+        _hotspot_center = None
+        if _micro.get("lat") is not None and _micro.get("lon") is not None:
+            _hotspot_center = {"lat": float(_micro["lat"]), "lng": float(_micro["lon"])}
+        enriched_assets = process_agent_assets(next_raw_step_output, city_name=city_name, hotspot_center=_hotspot_center)
         entities = format_entities(enriched_assets)
         
         # Get city coords for camera

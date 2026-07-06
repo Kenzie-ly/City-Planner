@@ -150,5 +150,11 @@ app.post('/select_history', async (req, res) => proxyRequest(req, res, HISTORY_A
 // });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, '0.0.0.0', () => console.log(`System active at http://0.0.0.0:${PORT}`));
+const HOST = process.env.HOST || '0.0.0.0';
+app.listen(PORT, HOST, () => {
+    console.log(`\n==================================================`);
+    console.log(`  System active locally at: http://localhost:${PORT}`);
+    console.log(`  System active on network at: http://${HOST}:${PORT}`);
+    console.log(`==================================================\n`);
+});
 

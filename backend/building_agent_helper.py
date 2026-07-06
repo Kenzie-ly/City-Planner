@@ -140,6 +140,63 @@ def generate_polygon_around_point(lat, lng, radius_km=0.05):
     ]
 
 
+# ── Pedestrian geometry clipping ──────────────────────────────────────────────
+
+PEDESTRIAN_KEYWORDS = (
+    "walk", "pedestrian", "sidewalk", "culvert", "crossing",
+    "footpath", "footway", "pavement", "tactile", "shelter",
+)
+
+
+def _haversine_distance(lat1, lon1, lat2, lon2):
+    """Return distance in metres between two lat/lng points."""
+    r = 6_371_000  # Earth radius in metres
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    d_phi = math.radians(lat2 - lat1)
+    d_lam = math.radians(lon2 - lon1)
+    a = (math.sin(d_phi / 2) ** 2
+         + math.cos(phi1) * math.cos(phi2) * math.sin(d_lam / 2) ** 2)
+    return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+def clip_geometry_to_radius(segments, center, max_radius_m=800):
+    """Trim polyline segments so only points within *max_radius_m* of
+    *center* are kept.  Returns a new list of segments (list-of-lists).
+
+    *center* must be a dict with 'lat' and 'lng' keys.
+    Each segment is a list of dicts with at least 'lat' and 'lng'.
+    """
+    if not segments or not center:
+        return segments
+
+    clat, clng = center["lat"], center["lng"]
+    clipped_segments = []
+
+    for seg in segments:
+        current_run = []
+        for pt in seg:
+            dist = _haversine_distance(clat, clng, pt["lat"], pt["lng"])
+            if dist <= max_radius_m:
+                current_run.append(pt)
+            else:
+                # Point is outside radius — flush the current run
+                if len(current_run) >= 2:
+                    clipped_segments.append(current_run)
+                current_run = []
+        # Flush any remaining points
+        if len(current_run) >= 2:
+            clipped_segments.append(current_run)
+
+    return clipped_segments if clipped_segments else segments
+
+
+def _is_pedestrian_label(label):
+    """Return True if the label implies a pedestrian / walkway feature."""
+    lower = (label or "").lower()
+    return any(kw in lower for kw in PEDESTRIAN_KEYWORDS)
+
+
+
 def get_road_geometry(street_name, city_name=None):
     # If it's an interchange/intersection name like "A / B", try A first
     if '/' in street_name or ' and ' in street_name.lower():
@@ -253,7 +310,7 @@ def get_road_geometry(street_name, city_name=None):
     return []
 
 
-def process_agent_assets(planning_agent_output, city_name=None):
+def process_agent_assets(planning_agent_output, city_name=None, hotspot_center=None):
     enriched_assets = []
 
     # Use DOTALL so that [ ... ] can span multiple lines if the LLM adds them
@@ -300,6 +357,20 @@ def process_agent_assets(planning_agent_output, city_name=None):
             segments = get_road_geometry(clean_street, city_name=city_name)
             if not segments:
                 print(f"  -> All spatial routing failed for: {clean_street}")
+
+            # ── Clip pedestrian polylines to a walkable radius ────────
+            if (segments
+                    and geom_type == "POLYLINE"
+                    and _is_pedestrian_label(label)
+                    and hotspot_center):
+                before_len = sum(len(s) for s in segments)
+                segments = clip_geometry_to_radius(
+                    segments, hotspot_center, max_radius_m=800
+                )
+                after_len = sum(len(s) for s in segments)
+                if after_len < before_len:
+                    print(f"  -> Clipped pedestrian polyline '{label}' from {before_len} to {after_len} points (800 m radius)")
+
             asset_data["coordinates"] = segments
 
         elif geom_type == "POLYLINE_NEW":

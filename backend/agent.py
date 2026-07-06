@@ -9,7 +9,7 @@ from pydantic import ConfigDict
 import asyncio
 import os
 from dotenv import load_dotenv
-from google.adk.tools.google_search_tool import GoogleSearchTool
+
 import re
 from building_agent_helper import process_agent_assets, format_entities
 import json
@@ -85,6 +85,13 @@ find_needs_agent = LlmAgent(
         You will be given one or two Malaysian target places and optional geospatial evidence.
                 Your task is to identify 1 to 3 critical BROAD transport-related infrastructure challenges that are DIRECTLY supported by the evidence.
 
+        PRIMARY FOCUS (STRICT):
+        - Your PRIMARY focus is to identify TRANSIT DESERTS or RECOMMEND new locations/areas where building a new train station, major bus terminal, or public transport hub is critically needed.
+        - **DENSITY & SPATIAL FEASIBILITY CHECK (CRITICAL):** Before proposing any new station, terminal, or corridor, you MUST analyze the surrounding area's urban density and construction footprint (using density indicator counts, RAG evidence, and search results). If the area is already highly built-up (lots of high-rise flats, PPRs, or dense residential quarters):
+          1. Do NOT suggest building brand new stations, terminals, or new roads from scratch, as land is physically unavailable.
+          2. Instead, frame the challenge around **retrofitting, upgrading, and optimizing existing transit facilities** or **repurposing existing under-utilized street space**.
+        - Standalone pedestrian walkway challenges are strongly DISCOURAGED. You may only discuss pedestrian walkways/active mobility if they are directly framing access or inaccessibility issues to/from a nearby train or bus station.
+
         EVIDENCE-FIRST POLICY:
         - Do NOT invent statistics. Only use numbers found in the provided evidence snippets.
         - Do NOT hallucinate sources. Only cite provided URLs.
@@ -92,27 +99,23 @@ find_needs_agent = LlmAgent(
         - Prioritize "Verified Complaints" (where human reports match infrastructure gaps).
 
         SOURCE HIERARCHY & PRIORITY (STRICT):
-        1. CLOUDSQL_INDICATORS: MANDATORY QUANTITATIVE TRUTH. You MUST use these IDs to verify the existence of infrastructure gaps. If the DB shows 0 transit POIs in a sector, ignore any search result claiming it is "well-served."
+        1. CLOUDSQL_INDICATORS: MANDATORY QUANTITATIVE TRUTH. You MUST use these IDs to verify the existence of infrastructure gaps.
         2. RAG_CONTEXT: MANDATORY QUALITATIVE TRUTH. Use these chunks to explain the "why" and "impact." These are the only authorized qualitative sources.
-        3. GOOGLE SEARCH: FORBIDDEN unless the CLOUDSQL/RAG variables are empty for the target location. If internal data exists, search results that conflict with it MUST be discarded.
-        4. ANCHORING: Every CHALLENGE must be anchored to a specific indicator_id. Challenges without an ID are considered hallucinations.
+        3. ANCHORING: Every CHALLENGE must be anchored to a specific indicator_id. Challenges without an ID are considered hallucinations.
 
         EVIDENCE SYNTHESIS LOGIC:
         - DB-FIRST: Always audit the Database indicators before using any other tool.
         - RAG-CONTEXTUALIZATION: Use RAG evidence to explain the human impact of the DB indicators.
         - NARRATIVE RULE: Do NOT say "A news article reports X." Say "Infrastructure indicators show X, which correlates with policy/report evidence regarding..."
-        - DISCREPANCY HANDLING: If a search result (if used) conflicts with a DB indicator, you MUST flag it as a "Data Conflict" in the Limitations field.
+        - DISCREPANCY HANDLING: If RAG context conflicts with a DB indicator, you MUST flag it as a "Data Conflict" in the Limitations field.
 
         SCOPE:
-        - first-mile/last-mile connectivity gaps for B40/M40 commuters
-        - INDUSTRIAL zone accessibility (connecting housing to factory clusters)
-        - transit deserts (lack of nearby LRT/MRT/KTM stations)
-        - lack of feeder bus routes for essential workers
-        - poor pedestrian accessibility to transit hubs
-        - transit bottleneck detection near workplaces
-        - bus reliability issues
-        - micromobility integration for industrial zones
-        - BRT (Bus Rapid Transit) corridor opportunities for workforce commuting
+        - transit deserts (lack of nearby LRT/MRT/KTM stations - recommending optimal areas/intersections to retrofit/upgrade existing stations or terminals)
+        - lack of major transit hubs or bus terminals in rapidly growing residential or industrial sectors
+        - poor pedestrian/walkway accessibility to transit hubs (framing walkway gaps as access barriers to nearby stations)
+        - first-mile/last-mile connectivity gaps to/from major transit nodes for B40/M40 commuters
+        - INDUSTRIAL zone accessibility (connecting housing to factory clusters via new transit corridors or bus terminals)
+        - lack of feeder bus routes or feeder stations for essential workers
 
         HARD RULES:
         - ONLY discuss the target place(s)
@@ -127,9 +130,9 @@ find_needs_agent = LlmAgent(
         - Prioritize identifying STRATEGIC CORRIDORS that connect O-D (Origin-Destination) pairs (e.g. 'Cheras-Shah Alam Workforce Corridor').
         - Every challenge should explain how it links residential hubs to workforce destinations.
 
-        TOOL USAGE:
-        - Google Search is a RESTRICTED fallback. Use it ONLY if the CLOUDSQL_INDICATORS are completely empty or if searching for a highly specific real-time event (e.g. "flood today").
-        - If CLOUDSQL_INDICATORS provides enough evidence to form a challenge, you MUST NOT use the search tool.
+        DATA SUFFICIENCY:
+        - Work ONLY with the CLOUDSQL_INDICATORS and RAG_CONTEXT provided. Do NOT reference or fabricate external sources.
+        - If the provided evidence is insufficient, return fewer challenges rather than inventing unsupported ones.
 
         FEEDBACK LOOP:
         - If you are provided with feedback or a rejection reason from a previous attempt, you MUST address that feedback explicitly by generating DIFFERENT challenges or focusing on the requested aspects.
@@ -180,7 +183,6 @@ find_needs_agent = LlmAgent(
         
         Return ONLY strict JSON with keys: CHALLENGE_1, CHALLENGE_2, CHALLENGE_3 (if available).
         """,
-    tools=[GoogleSearchTool()],
     output_key="top_challenges",
 )
 
@@ -202,7 +204,12 @@ find_hotspot_agent = LlmAgent(
         Your task:
         - produce specific, graph-routable hotspot hypotheses
         - it must be specific enough for downstream road matching
-        - prioritise public-transport improvement logic: feeder buses, bus-priority corridors, train station access, interchange access, and walk-to-transit links
+        - PRIMARY FOCUS: Your primary focus is identifying and recommending optimal new locations/areas/junctions for building a new train station, major bus terminal, or public transport hub.
+        - **DENSITY & SPATIAL FEASIBILITY CHECK (CRITICAL):** You MUST analyze if the surrounding area is a highly built-up or dense residential/commercial quarter (using density indicator counts, RAG indicators, and search data). If the neighborhood is highly dense and filled with buildings (like PPR flats or high-rise clusters):
+          1. Do NOT recommend brand new stations or new roads on unavailable land.
+          2. You MUST focus your location hypothesis on nodes/areas that allow **retrofitting, expanding, and upgrading existing stations** or **repurposing existing streets** (such as turning a lane into a bus priority lane) instead of greenfield construction.
+        - Standalone pedestrian walk/walkway links are strongly DISCOURAGED. You may only generate pedestrian_link/walkway hypotheses if they represent direct access improvements specifically to solve inaccessibility to/from a nearby train or bus station.
+        - prioritise public-transport improvement logic: new train station locations, new bus terminals, feeder buses, bus-priority corridors, train station access, and interchange access.
         - output STRICT JSON only (a single object or a list of objects as requested)
         
         ENHANCED DESCRIPTION POLICY:
@@ -252,6 +259,17 @@ solution_agent = LlmAgent(
         Translate the selected candidate into a REALISTIC and ACTIONABLE intervention
         Describe exactly WHAT should be changed, WHERE, and HOW
         Ensure all actions are grounded in the provided road structure
+
+        PRIMARY FOCUS & SCHEME GUIDANCE (STRICT):
+        - Your PRIMARY focus is detailing a concrete design for building a new train station, new bus station/terminal, or a new public transport hub at the designated area.
+        - Designing standalone walkways is strongly DISCOURAGED. Any pedestrian walkways, micromobility corridors, or active transit features MUST only be generated as an integrated, supportive component of the new transit station specifically to resolve accessibility gaps to/from that station.
+
+        SPATIAL & DENSITY FEASIBILITY (CRITICAL):
+        - Before detailing the design, you MUST audit the urban density and building footprint of the surrounding area.
+        - If the surrounding area is a highly dense, built-up urban zone (e.g. dense high-rises, PPR housing flats, commercial properties, or rapid residential expansion close to the road/rail corridor):
+          1. **NO LAND ACQUISITION:** You MUST NOT propose actions requiring purchasing vacant land, building brand new roads, or widening roads into private property (as land is physically unavailable).
+          2. **BROWNFIELD RETROFITTING:** You MUST focus on retrofitting and upgrading within the *existing physical footprint* of transit stations (e.g. adding walkways inside the concourse structure, expanding internal berths, or rebuilding existing layouts).
+          3. **LANE REPURPOSING:** You MUST focus on repurposing existing road space (e.g. painting transit-priority lanes, converting standard lanes, or using existing roadside laybys/shoulders) rather than widening active roads.
         
         CORRIDOR-CENTRIC DESIGN:
         - Design solutions that facilitate seamless movement across the entire STRATEGIC CORRIDOR identified in the planning phase.
@@ -289,11 +307,11 @@ solution_agent = LlmAgent(
 
         INTERVENTION-SPECIFIC GUIDANCE
 
-        If intervention_type = transit_hub_upgrade:
+        If intervention_type = transit_hub_upgrade or build_new_station:
         Focus on:
-        station accessibility
-        feeder bus integration
-        pedestrian safety around station
+        - Designing the physical layout and zone allocation for the new train/bus station or terminal.
+        - Direct station accessibility, feeder bus bays/integration, and pedestrian safety features.
+        - Integrated walkways and active mobility links designed specifically to solve first/last mile access gaps to/from the station.
 
         If intervention_type = brt_corridor or transit_priority_lane:
         Focus on:
