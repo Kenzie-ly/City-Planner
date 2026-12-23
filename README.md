@@ -1,5 +1,5 @@
 ﻿# Routing Planner AI: Malaysia Multi-Agent Public Transport Route Planning System
-> MyAI Hackathon Track 2: Citizens First (GovTech & Digital Public Services)
+> IBIC 2027: Citizens First (GovTech & Digital Public Services)
 
 > Contributors: Kenzie Nathan Ng, Reinaldo Benedict Halim, Robin Cahyadi, Vincent Octacolin
 
